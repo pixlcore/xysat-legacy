@@ -172,14 +172,59 @@ jobs:
         with:
           path: artifacts
 
+      - name: Fetch xySat release notes
+        shell: bash
+        timeout-minutes: 20
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # Both builds start together, so the main xySat release may still be
+          # building or awaiting publication. Wait up to 15 minutes for its notes.
+          UPSTREAM_REPO="pixlcore/xysat"
+          NOTES_READY=false
+          for ATTEMPT in {1..60}; do
+            if gh api "repos/${UPSTREAM_REPO}/releases/tags/${RELEASE_TAG}" \
+              --jq 'select(.draft == false) | .body // ""' \
+              > UPSTREAM_RELEASE_NOTES.md 2> UPSTREAM_RELEASE_ERROR.log \
+              && grep -q '[^[:space:]]' UPSTREAM_RELEASE_NOTES.md; then
+              NOTES_READY=true
+              break
+            fi
+
+            if [ "$ATTEMPT" -lt 60 ]; then
+              echo "Waiting for published xySat ${RELEASE_TAG} release notes (${ATTEMPT}/60)..."
+              sleep 15
+            fi
+          done
+
+          # Never publish a legacy release with missing or unrelated notes.
+          if [ "$NOTES_READY" != true ]; then
+            echo "ERROR: Published release notes for ${UPSTREAM_REPO} ${RELEASE_TAG} are unavailable or empty."
+            cat UPSTREAM_RELEASE_ERROR.log
+            exit 1
+          fi
+
+          # Preserve the actual upstream notes, including their main-repo diff
+          # link. Legacy tags often share a commit and cannot describe app changes.
+          {
+            printf 'Release notes from [xySat %s](https://github.com/%s/releases/tag/%s).\n\n' \
+              "$RELEASE_TAG" "$UPSTREAM_REPO" "$RELEASE_TAG"
+            cat UPSTREAM_RELEASE_NOTES.md
+          } > RELEASE_NOTES.md
+
+          echo "Copied xySat release notes:"
+          cat RELEASE_NOTES.md
+
       - name: Create GitHub Release
         id: create_release
         run: |
           # Create the release and capture the output
           RESPONSE=$(gh release create "${{ github.ref_name }}" \
             --title "Release ${{ github.ref_name }}" \
-            --notes "Release ${{ github.ref_name }}" \
-            --generate-notes)
+            --notes-file RELEASE_NOTES.md)
 
           echo "Release created successfully: $RESPONSE"
         env:
